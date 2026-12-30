@@ -1,36 +1,72 @@
-# This is a basic workflow to help you get started with Actions
 
-name: CI
+name: Build J2Craft Android APK
 
-# Controls when the workflow will run
 on:
-  # Triggers the workflow on push or pull request events but only for the "main" branch
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
-
-  # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
+  push:
+    branches: [main]
 
-# A workflow run is made up of one or more jobs that can run sequentially or in parallel
 jobs:
-  # This workflow contains a single job called "build"
   build:
-    # The type of runner that the job will run on
     runs-on: ubuntu-latest
 
-    # Steps represent a sequence of tasks that will be executed as part of the job
     steps:
-      # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      # Runs a single command using the runners shell
-      - name: Run a one-line script
-        run: echo Hello, world!
-
-      # Runs a set of commands using the runners shell
-      - name: Run a multi-line script
+      - name: Extract game project
         run: |
-          echo Add other actions to build,
-          echo test, and deploy your project.
+          unzip -q J2Craft-Android-ready.zip -d extracted
+          ls extracted/J2Craft-main
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: |
+          sdkmanager "ndk;21.4.7075529"
+          echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/21.4.7075529" >> $GITHUB_ENV
+
+      - name: Download Godot
+        run: |
+          wget https://github.com/godotengine/godot/releases/download/3.6.1-stable/Godot_v3.6.1-stable_linux_headless.64.zip
+          unzip -q Godot_v3.6.1-stable_linux_headless.64.zip
+          chmod +x Godot_v3.6.1-stable_linux_headless.64
+          sudo mv Godot_v3.6.1-stable_linux_headless.64 /usr/local/bin/godot
+
+      - name: Install export templates
+        run: |
+          wget https://github.com/godotengine/godot/releases/download/3.6.1-stable/Godot_v3.6.1-stable_export_templates.tpz
+          mkdir -p ~/.local/share/godot/templates/3.6.1.stable
+          unzip -q Godot_v3.6.1-stable_export_templates.tpz -d /tmp/godot-templates
+          cp /tmp/godot-templates/templates/android_debug.apk ~/.local/share/godot/templates/3.6.1.stable/
+          cp /tmp/godot-templates/templates/android_release.apk ~/.local/share/godot/templates/3.6.1.stable/
+
+      - name: Create signing key
+        working-directory: extracted/J2Craft-main
+        run: |
+          keytool -genkeypair -v -keystore debug.keystore \
+            -alias androiddebugkey -keyalg RSA -keysize 2048 \
+            -validity 10000 -storepass android -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -deststoretype pkcs12
+          sed -i 's|keystore/debug=""|keystore/debug="debug.keystore"|' export_presets.cfg
+          sed -i 's|keystore/debug_user=""|keystore/debug_user="androiddebugkey"|' export_presets.cfg
+          sed -i 's|keystore/debug_password=""|keystore/debug_password="android"|' export_presets.cfg
+
+      - name: Build APK
+        working-directory: extracted/J2Craft-main
+        run: |
+          godot --headless --path . --export-debug "Android" J2Craft.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: J2Craft-Android-APK
+          path: extracted/J2Craft-main/J2Craft.apk
