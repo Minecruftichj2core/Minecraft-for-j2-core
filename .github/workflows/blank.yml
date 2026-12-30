@@ -4,7 +4,12 @@ name: Build J2Craft Android APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -14,11 +19,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Extract game project
-        run: |
-          unzip -q J2Craft-Android-ready.zip -d extracted
-          ls extracted/J2Craft-main
-
       - name: Setup Java
         uses: actions/setup-java@v4
         with:
@@ -26,47 +26,111 @@ jobs:
           java-version: '17'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: platform-tools
 
-      - name: Install Android NDK
+      - name: Install Android packages
         run: |
-          sdkmanager "ndk;21.4.7075529"
+          yes | sdkmanager --licenses || true
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-33" \
+            "build-tools;33.0.2" \
+            "ndk;21.4.7075529"
           echo "ANDROID_NDK_HOME=$ANDROID_SDK_ROOT/ndk/21.4.7075529" >> $GITHUB_ENV
 
-      - name: Download Godot
+      - name: Extract J2Craft project
         run: |
-          wget https://github.com/godotengine/godot/releases/download/3.6.1-stable/Godot_v3.6.1-stable_linux_headless.64.zip
+          ARCHIVE=$(find . -maxdepth 1 -type f \
+            -iname 'J2Craft-Android-ready*.zip' -print -quit)
+
+          if [ -z "$ARCHIVE" ]; then
+            echo "J2Craft ZIP archive not found!"
+            exit 1
+          fi
+
+          mkdir -p extracted
+          unzip -q "$ARCHIVE" -d extracted
+
+          PROJECT_FILE=$(find extracted -name project.godot -print -quit)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "Godot project not found!"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$PROJECT_FILE")
+          echo "PROJECT_DIR=$GITHUB_WORKSPACE/$PROJECT_DIR" >> $GITHUB_ENV
+
+          echo "Project found: $PROJECT_DIR"
+
+      - name: Download Godot 3.6.1
+        run: |
+          wget -q https://github.com/godotengine/godot/releases/download/3.6.1-stable/Godot_v3.6.1-stable_linux_headless.64.zip
           unzip -q Godot_v3.6.1-stable_linux_headless.64.zip
           chmod +x Godot_v3.6.1-stable_linux_headless.64
           sudo mv Godot_v3.6.1-stable_linux_headless.64 /usr/local/bin/godot
 
-      - name: Install export templates
+      - name: Install Godot export templates
         run: |
-          wget https://github.com/godotengine/godot/releases/download/3.6.1-stable/Godot_v3.6.1-stable_export_templates.tpz
-          mkdir -p ~/.local/share/godot/templates/3.6.1.stable
+          wget -q https://github.com/godotengine/godot/releases/download/3.6.1-stable/Godot_v3.6.1-stable_export_templates.tpz
+
+          mkdir -p "$HOME/.local/share/godot/templates/3.6.1.stable"
+
           unzip -q Godot_v3.6.1-stable_export_templates.tpz -d /tmp/godot-templates
-          cp /tmp/godot-templates/templates/android_debug.apk ~/.local/share/godot/templates/3.6.1.stable/
-          cp /tmp/godot-templates/templates/android_release.apk ~/.local/share/godot/templates/3.6.1.stable/
 
-      - name: Create signing key
-        working-directory: extracted/J2Craft-main
+          cp /tmp/godot-templates/templates/android_debug.apk \
+            "$HOME/.local/share/godot/templates/3.6.1.stable/"
+
+          cp /tmp/godot-templates/templates/android_release.apk \
+            "$HOME/.local/share/godot/templates/3.6.1.stable/"
+
+      - name: Create Android signing key
         run: |
-          keytool -genkeypair -v -keystore debug.keystore \
-            -alias androiddebugkey -keyalg RSA -keysize 2048 \
-            -validity 10000 -storepass android -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" \
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/debug.keystore" \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -storepass android \
+            -keypass android \
+            -dname "CN=J2Craft,O=Android,C=US" \
             -deststoretype pkcs12
-          sed -i 's|keystore/debug=""|keystore/debug="debug.keystore"|' export_presets.cfg
-          sed -i 's|keystore/debug_user=""|keystore/debug_user="androiddebugkey"|' export_presets.cfg
-          sed -i 's|keystore/debug_password=""|keystore/debug_password="android"|' export_presets.cfg
 
-      - name: Build APK
-        working-directory: extracted/J2Craft-main
+          echo "KEYSTORE=$RUNNER_TEMP/debug.keystore" >> $GITHUB_ENV
+
+      - name: Configure Android export
         run: |
-          godot --headless --path . --export-debug "Android" J2Craft.apk
+          cd "$PROJECT_DIR"
+
+          cat >> export_presets.cfg <<EOF
+
+          keystore/debug="$KEYSTORE"
+          keystore/debug_user="androiddebugkey"
+          keystore/debug_password="android"
+          EOF
+
+      - name: Build J2Craft APK
+        run: |
+          cd "$PROJECT_DIR"
+
+          godot --no-window --path . --editor --quit
+
+          godot --no-window --path . \
+            --export-debug "Android" J2Craft.apk
+
+          test -s J2Craft.apk
+
+          echo "APK successfully created!"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: J2Craft-Android-APK
-          path: extracted/J2Craft-main/J2Craft.apk
+          path: ${{ env.PROJECT_DIR }}/J2Craft.apk
+          if-no-files-found: error
+          retention-days: 30
